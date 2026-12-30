@@ -200,13 +200,16 @@ void RelayServer::runNegentropy(ThreadPool<MsgNegentropy>::Thread &thr) {
                 auto subId = msg->sub.subId;
                 std::optional<uint64_t> treeId;
 
-                env.foreach_NegentropyFilter(txn, [&](auto &f){
-                    if (f.filter() == msg->filterStr) {
-                        treeId = f.primaryKeyId;
-                        return false;
-                    }
-                    return true;
-                });
+                // Trees hold every matching event, including the ones this client may not read
+                if (!ReadRestrictor::mayMatchRestricted(msg->sub.filterGroup)) {
+                    env.foreach_NegentropyFilter(txn, [&](auto &f){
+                        if (f.filter() == msg->filterStr) {
+                            treeId = f.primaryKeyId;
+                            return false;
+                        }
+                        return true;
+                    });
+                }
 
                 queries.removeSub(connId, subId);
                 views.removeView(connId, subId);
@@ -273,6 +276,7 @@ void RelayServer::runNegentropy(ThreadPool<MsgNegentropy>::Thread &thr) {
                 queries.removeSub(msg->connId, msg->subId);
                 views.removeView(msg->connId, msg->subId);
             } else if (auto msg = std::get_if<MsgNegentropy::CloseConn>(&newMsg.msg)) {
+                connIdToAuthedPubkey.erase(msg->connId);
                 queries.closeConn(msg->connId);
                 views.closeConn(msg->connId);
             }

@@ -80,6 +80,28 @@ function syncNeeds(wsUrl, filter) {
     .map((line) => line.slice("need,".length));
 }
 
+// The reconciliation message of a client that has no events: the relay answers with all the ids it exposes
+const EMPTY_CLIENT = "6100000200";
+
+async function negentropyOpen(client, subId, filter) {
+  client.send(["NEG-OPEN", subId, filter, EMPTY_CLIENT]);
+  const msg = await client.waitFor((m) => m[1] === subId, 4_000);
+  expect(msg[0] === "NEG-MSG", `NEG-OPEN ${subId} was refused: ${JSON.stringify(msg)}`);
+  client.send(["NEG-CLOSE", subId]);
+  return msg[2];
+}
+
+function addNegentropyTree(filter) {
+  const run = (...args) => {
+    const res = runStrfry(["--config", relayCfgPath, "negentropy", ...args]);
+    if (res.status !== 0) throw new Error(`negentropy ${args[0]} failed: ${res.stderr}`);
+    return res.stdout;
+  };
+
+  const treeId = run("add", JSON.stringify(filter)).match(/created tree (\d+)/)[1];
+  return { build: () => run("build", treeId) };
+}
+
 async function tests({ wsUrl, client: observer }) {
   expect(getPublicKey(hexToBytes(recipient.sec)) === recipient.pub, "dummy keys must match");
 
@@ -144,6 +166,33 @@ async function tests({ wsUrl, client: observer }) {
     await publish(recipientClient, elsewhere);
     expect((await query(observer, "k-tag", { kinds: [5], authors: [recipient.pub] })).length === 0, "a deletion naming kind 1059 must stay hidden");
     pass("a deletion naming kind 1059 stays hidden");
+
+    const keptWrap = sign(throwaway, { kind: 1059, tags: [["p", recipient.pub]], content: "kept" });
+    await publish(observer, keptWrap);
+
+    const observerIds = await negentropyOpen(observer, "neg-all", {});
+    expect(observerIds.includes(publicDeletion.id), "the {} tree filter must expose public events");
+    expect(!observerIds.includes(keptWrap.id), "the {} tree filter must not expose a gift wrap");
+    expect(!observerIds.includes(deletion.id), "the {} tree filter must not expose a gift wrap deletion");
+    pass("negentropy on {} hides gift wraps and their deletions");
+
+    addNegentropyTree({ kinds: [5] }).build();
+    const deletionIds = await negentropyOpen(observer, "neg-deletions", { kinds: [5] });
+    expect(deletionIds.includes(publicDeletion.id) && !deletionIds.includes(deletion.id), "a tree on kind 5 must not expose a gift wrap deletion");
+    pass("negentropy on a kind 5 tree hides the gift wrap deletion");
+
+    const recipientIds = await negentropyOpen(recipientClient, "neg-own", {});
+    expect(recipientIds.includes(keptWrap.id) && recipientIds.includes(deletion.id), "the recipient must sync its own gift wraps and deletions");
+    expect((await negentropyOpen(recipientClient, "neg-own-wraps", { kinds: [1059] })).includes(keptWrap.id), "the recipient must sync kind 1059");
+    expect(!(await negentropyOpen(throwawayClient, "neg-throwaway", {})).includes(keptWrap.id), "the throwaway signing key must not sync the gift wrap");
+    pass("negentropy serves a gift wrap to its recipient only");
+
+    const publicNote = sign(sender, { kind: 1, content: "not in the unbuilt tree" });
+    await publish(observer, publicNote);
+    expect((await negentropyOpen(observer, "neg-notes", { kinds: [1] })).includes(publicNote.id), "negentropy must expose public notes");
+    addNegentropyTree({ kinds: [1] });
+    expect(!(await negentropyOpen(observer, "neg-notes-tree", { kinds: [1] })).includes(publicNote.id), "a tree on a public kind must be used, and this one was never built");
+    pass("negentropy still uses the tree of a public kind");
   } finally {
     await recipientClient.close();
     await throwawayClient.close();

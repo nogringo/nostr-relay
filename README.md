@@ -435,6 +435,8 @@ The `strfry negentropy` command can be used to manage the pre-configured queries
 
 This filter will be useful for full-DB syncs, and for syncs that use only `since`/`until`.
 
+A relay only answers a client from a tree when the tree's filter lists `kinds` and none of them has restricted reads: the kinds of `relay.auth.restrictedReadKinds`, push subscriptions (30390), and deletions (5) while gift wraps (1059) are restricted. For any other filter, `{}` included, the relay scans its DB and leaves out the events the client may not read, so `relay.negentropy.maxSyncEvents` applies. The `{}` tree still speeds up the local side of `strfry sync`.
+
 To add a new filter, use `negentropy add`. For example:
 
     $ strfry negentropy add '{"kinds":[0]}'

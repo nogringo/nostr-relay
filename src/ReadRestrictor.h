@@ -94,9 +94,19 @@ public:
         return true;
     }
 
-    // False means the event is public, true that shouldSendToSubscriber must decide
-    static bool mayBeRestricted(const PackedEventView &packed) {
-        return isRestrictedKind(packed.kind()) || (packed.kind() == 5 && restrictedKinds().contains(1059));
+    // False means events of this kind are public, true that shouldSendToSubscriber must decide
+    static bool mayBeRestricted(uint64_t kind) {
+        return isRestrictedKind(kind) || (kind == 5 && restrictedKinds().contains(1059));
+    }
+
+    static bool mayMatchRestricted(const NostrFilterGroup &fg) {
+        for (const auto &f : fg.filters) {
+            if (!f.kinds) return true;
+            for (size_t i = 0; i < f.kinds->size(); ++i) {
+                if (mayBeRestricted(f.kinds->at(i))) return true;
+            }
+        }
+        return false;
     }
 
     // A gift wrap deletion is as private as the wrap, or it would tell the sender when the wrap was deleted

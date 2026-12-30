@@ -61,7 +61,7 @@ void RelayServer::runReqMonitor(ThreadPool<MsgReqMonitor>::Thread &thr) {
                 env.foreach_Event(txn, [&](auto &ev){
                     monitors.process(txn, ev, [&](RecipientList &&recipients, uint64_t levId){
                         PackedEventView packed(ev.buf);
-                        if (ReadRestrictor::mayBeRestricted(packed)) {
+                        if (ReadRestrictor::mayBeRestricted(packed.kind())) {
                             RecipientList filteredRecipients;
                             for (const auto &recipient : recipients) {
                                 auto it = connIdToAuthedPubkey.find(recipient.connId);
