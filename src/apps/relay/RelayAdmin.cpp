@@ -25,6 +25,10 @@ static const std::vector<std::string> supportedMethods = {
 
 static constexpr uint64_t IMPORT_TOKEN_IDLE_SECONDS = 300;
 
+// The client sets created_at before asking for the signature, so this includes the time the admin takes to approve it
+static constexpr uint64_t AUTH_MAX_AGE_SECONDS = 600;
+static constexpr uint64_t AUTH_MAX_FUTURE_SECONDS = 60;
+
 static SessionToken::Generator tokenGenerator;
 
 static void forgetExpiredTokens(flat_hash_map<std::string, uint64_t> &tokens, uint64_t now) {
@@ -102,7 +106,8 @@ static std::string verifyAuthorization(secp256k1_context *secpCtx, std::string_v
     if (packed.kind() != 27235) throw herr("wrong event kind, expected 27235");
 
     uint64_t now = hoytech::curr_time_s();
-    if (packed.created_at() + 60 < now || packed.created_at() > now + 60) throw herr("created_at is more than 60 seconds away from the current time");
+    if (packed.created_at() < now - AUTH_MAX_AGE_SECONDS) throw herr("created_at is more than ", AUTH_MAX_AGE_SECONDS, " seconds in the past");
+    if (packed.created_at() > now + AUTH_MAX_FUTURE_SECONDS) throw herr("created_at is more than ", AUTH_MAX_FUTURE_SECONDS, " seconds in the future");
 
     bool urlOk = false, methodOk = false, payloadOk = false;
     auto payloadHash = to_hex(sha256(body).sv());

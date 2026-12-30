@@ -212,6 +212,7 @@ label { display: block; font-weight: 600; margin-bottom: 4px; }
 
 .status { margin-top: 12px; color: var(--ink-2); }
 .status.error { color: var(--flame); }
+#signin-cancel { margin-top: 12px; }
 
 /* Console */
 
@@ -237,19 +238,26 @@ label { display: block; font-weight: 600; margin-bottom: 4px; }
 
 .account {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     color: var(--ink-2);
 }
 
 .signing {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     color: var(--ink);
     background: var(--saffron);
     border-radius: 4px;
-    padding: 2px 8px;
+    padding: 2px 2px 2px 8px;
     font-size: 13px;
     font-weight: 600;
 }
+
+.signing a { color: inherit; }
+.signing button { padding: 1px 8px; }
 
 nav[role="tablist"] {
     display: flex;
@@ -559,12 +567,12 @@ progress {
             <div class="qr" id="nostrconnect-qr"></div>
             <div class="inline-form">
                 <button type="button" id="nostrconnect-copy">Copy link</button>
-                <button type="button" class="quiet" id="nostrconnect-cancel">Cancel</button>
             </div>
         </div>
     </div>
 
     <p class="status" id="signin-status" role="status"></p>
+    <button type="button" id="signin-cancel" hidden>Cancel</button>
 </div>
 
 <div id="console" hidden>
@@ -573,7 +581,10 @@ progress {
             <div class="topbar-head">
                 <div class="identity" data-identity></div>
                 <div class="account">
-                    <span class="signing" id="signing" hidden>Approve in your signer</span>
+                    <div class="signing" id="signing" hidden>
+                        <span id="signing-text" role="status"></span>
+                        <button type="button" id="signing-cancel">Cancel</button>
+                    </div>
                     <span class="mono" id="account-npub"></span>
                     <button type="button" class="quiet" id="signout">Sign out</button>
                 </div>

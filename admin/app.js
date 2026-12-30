@@ -21,7 +21,7 @@ const wsEndpoint = httpEndpoint.replace(/^http/, "ws");
 
 const NOSTR_CONNECT_RELAYS = ["wss://promenade.fiatjaf.com", "wss://relay.ditto.pub", "wss://relay.primal.net"];
 const SESSION_KEY = "strfry-admin-session";
-const SIGNER_TIMEOUT_MS = 90_000;
+const SIGNER_PING_MS = 15_000;
 const AUTH_REUSE_MS = 45_000;
 
 const KIND_NAMES = {
@@ -109,14 +109,15 @@ function base64(text) {
   return btoa(binary);
 }
 
-function withTimeout(promise, ms, message) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
+class Cancelled extends Error {}
+
+function untilAborted(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(new Cancelled("Cancelled"));
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel);
+  });
 }
 
 const numberFormat = new Intl.NumberFormat();
@@ -190,35 +191,65 @@ function parseKind(input) {
 
 // Signing
 
+// 0 turns off the time limits of nostr-tools: the user takes as long as they need to approve
+const BUNKER_OPTIONS = { onauth: onSignerAuth, timeout: 0, authTimeout: 0 };
+
 let session = null;
 let signingCount = 0;
+let signingAbort = new AbortController();
+let pingTimer;
 
 function trackSigning(delta) {
   signingCount += delta;
   $("signing").hidden = signingCount === 0;
 }
 
+// A signer answers a ping without asking the user, so silence means that it is offline
+function pingSigner() {
+  $("signing-text").textContent = "Approve in your signer";
+  clearTimeout(pingTimer);
+  if (!session.ping) return;
+
+  const timer = setTimeout(() => {
+    $("signing-text").textContent = "No answer from your signer. Check that it is online.";
+  }, SIGNER_PING_MS);
+  pingTimer = timer;
+
+  const answered = () => clearTimeout(timer);
+  session.ping().then(answered, answered);
+}
+
 async function sign(template) {
+  const { signal } = signingAbort;
   trackSigning(1);
   try {
-    return await withTimeout(session.signEvent(template), SIGNER_TIMEOUT_MS, "Your signer did not answer. Check that it is online, then try again.");
+    if (signingCount === 1) pingSigner();
+    const event = await untilAborted(session.signEvent(template), signal);
+    if (event.pubkey !== session.pubkey) showAccount(event.pubkey);
+    return event;
   } finally {
     trackSigning(-1);
   }
 }
 
+function cancelSigning() {
+  signingAbort.abort();
+  signingAbort = new AbortController();
+}
+
+$("signing-cancel").addEventListener("click", cancelSigning);
+
 function bunkerSession(bunker, pubkey, saved) {
   return {
     pubkey,
     signEvent: (template) => bunker.signEvent(template),
+    ping: () => bunker.ping(),
     close: () => bunker.close(),
     saved,
   };
 }
 
-async function extensionSession() {
-  if (!window.nostr) throw new Error("No Nostr extension was found in this browser.");
-  const pubkey = await withTimeout(window.nostr.getPublicKey(), SIGNER_TIMEOUT_MS, "The extension did not answer.");
+function extensionSession(pubkey) {
   return {
     pubkey,
     signEvent: (template) => window.nostr.signEvent(template),
@@ -229,19 +260,27 @@ async function extensionSession() {
 
 function onSignerAuth(url) {
   if (!/^https?:\/\//.test(url)) return;
+  clearTimeout(pingTimer);
+  const link = h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "open the approval page");
+
+  if ($("signin").hidden) {
+    $("signing-text").replaceChildren("Your signer needs your approval: ", link);
+    return;
+  }
+
   const status = $("signin-status");
   status.className = "status";
-  status.replaceChildren("Your signer asks you to approve this login: ", h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, "open the approval page"), ".");
+  status.replaceChildren("Your signer asks you to approve this login: ", link, ".");
 }
 
 async function restoreSession(saved) {
   if (saved?.method === "nip07") {
     await waitForExtension();
-    return await extensionSession();
+    return window.nostr ? extensionSession(saved.pubkey) : null;
   }
 
   if (saved?.method === "nip46") {
-    const bunker = BunkerSigner.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, { onauth: onSignerAuth });
+    const bunker = BunkerSigner.fromBunker(hexToBytes(saved.clientSecret), saved.bunker, BUNKER_OPTIONS);
     return bunkerSession(bunker, saved.pubkey, saved);
   }
 
@@ -371,7 +410,7 @@ async function busy(button, task) {
   try {
     await task();
   } catch (error) {
-    showError(error);
+    if (!(error instanceof Cancelled)) showError(error);
   } finally {
     if (button) button.disabled = false;
   }
@@ -411,7 +450,7 @@ function renderIdentity() {
 
 // Sign-in
 
-let pendingConnect = null;
+let pendingSignin = null;
 
 function setSigninStatus(text, isError = false) {
   const status = $("signin-status");
@@ -419,18 +458,16 @@ function setSigninStatus(text, isError = false) {
   status.textContent = text;
 }
 
-async function completeSignin(newSession) {
+async function completeSignin(newSession, signal) {
   session = newSession;
   setSigninStatus("Checking that this key can manage the relay");
 
   try {
-    await rpc("supportedmethods");
+    await untilAborted(rpc("supportedmethods"), signal);
   } catch (error) {
-    session.close();
     session = null;
     const hint = error instanceof Unauthorized && error.message.includes("not an admin") ? " Add it to relay.admin.pubkeys in strfry.conf, or sign in with another key." : "";
-    setSigninStatus(`${shorten(npub(newSession.pubkey))} can't manage this relay: ${error.message}${hint}`, true);
-    return;
+    throw new Error(`${shorten(npub(newSession.pubkey))} can't manage this relay: ${error.message}${hint}`);
   }
 
   storage.save({ ...newSession.saved, pubkey: newSession.pubkey });
@@ -438,11 +475,41 @@ async function completeSignin(newSession) {
   showConsole();
 }
 
-function cancelNostrConnect() {
-  pendingConnect?.abort();
-  pendingConnect = null;
-  $("nostrconnect").hidden = true;
-  $("nostrconnect-button").hidden = false;
+function cancelSignin() {
+  pendingSignin?.abort();
+  cancelSigning();
+  setSigninStatus("");
+}
+
+$("signin-cancel").addEventListener("click", cancelSignin);
+
+// connect() gets a signal that is aborted when the attempt fails or is cancelled
+async function signIn(button, connect) {
+  cancelSignin();
+  const attempt = new AbortController();
+  const { signal } = attempt;
+  pendingSignin = attempt;
+  button.disabled = true;
+  $("signin-cancel").hidden = false;
+
+  try {
+    await completeSignin(await connect(signal), signal);
+  } catch (error) {
+    if (signal.aborted) return;
+    attempt.abort();
+    setSigninStatus(error.message || String(error), true);
+  } finally {
+    button.disabled = false;
+    if (pendingSignin === attempt) {
+      pendingSignin = null;
+      $("signin-cancel").hidden = true;
+    }
+  }
+}
+
+function closeOnAbort(bunker, signal) {
+  if (signal.aborted) bunker.close();
+  else signal.addEventListener("abort", () => bunker.close());
 }
 
 async function showSignin() {
@@ -458,92 +525,76 @@ async function showSignin() {
 }
 
 $("nip07-button").addEventListener("click", (event) =>
-  busy(event.currentTarget, async () => {
-    try {
-      await completeSignin(await extensionSession());
-    } catch (error) {
-      setSigninStatus(error.message, true);
-    }
+  signIn(event.currentTarget, async (signal) => {
+    if (!window.nostr) throw new Error("No Nostr extension was found in this browser.");
+    setSigninStatus("Waiting for your extension");
+    return extensionSession(await untilAborted(window.nostr.getPublicKey(), signal));
   }),
 );
 
 $("bunker-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
 
-  busy(button, async () => {
-    try {
-      setSigninStatus("Looking up the remote signer");
-      const pointer = await parseBunkerInput($("bunker-input").value.trim());
-      if (!pointer) throw new Error("This is not a bunker link, nor a NIP-05 address that names a remote signer.");
-      if (!pointer.relays.length) throw new Error("This bunker link names no relay to reach the signer.");
+  signIn(event.currentTarget.querySelector("button"), async (signal) => {
+    setSigninStatus("Looking up the remote signer");
+    const pointer = await untilAborted(parseBunkerInput($("bunker-input").value.trim()), signal);
+    if (!pointer) throw new Error("This is not a bunker link, nor a NIP-05 address that names a remote signer.");
+    if (!pointer.relays.length) throw new Error("This bunker link names no relay to reach the signer.");
 
-      const clientSecret = generateSecretKey();
-      const bunker = BunkerSigner.fromBunker(clientSecret, pointer, { onauth: onSignerAuth });
+    const clientSecret = generateSecretKey();
+    const bunker = BunkerSigner.fromBunker(clientSecret, pointer, BUNKER_OPTIONS);
+    closeOnAbort(bunker, signal);
 
-      setSigninStatus("Waiting for the remote signer to accept the connection");
-      await withTimeout(bunker.connect(), SIGNER_TIMEOUT_MS, "The remote signer did not answer.");
-      const pubkey = await withTimeout(bunker.getPublicKey(), SIGNER_TIMEOUT_MS, "The remote signer did not send its pubkey.");
+    setSigninStatus("Waiting for the remote signer to accept the connection");
+    await bunker.connect();
+    const pubkey = await bunker.getPublicKey();
 
-      const saved = { method: "nip46", clientSecret: bytesToHex(clientSecret), bunker: { pubkey: pointer.pubkey, relays: bunker.bp.relays, secret: null } };
-      await completeSignin(bunkerSession(bunker, pubkey, saved));
-    } catch (error) {
-      setSigninStatus(error.message || String(error), true);
-    }
+    const saved = { method: "nip46", clientSecret: bytesToHex(clientSecret), bunker: { pubkey: pointer.pubkey, relays: bunker.bp.relays, secret: null } };
+    return bunkerSession(bunker, pubkey, saved);
   });
 });
 
-$("nostrconnect-button").addEventListener("click", async () => {
-  cancelNostrConnect();
-
-  const clientSecret = generateSecretKey();
-  const secret = bytesToHex(generateSecretKey()).slice(0, 16);
-  const uri = createNostrConnectURI({
-    clientPubkey: getPublicKey(clientSecret),
-    relays: NOSTR_CONNECT_RELAYS,
-    secret,
-    perms: ["sign_event:27235"],
-    name: `${relayInfo.name || "Relay"} admin`,
-    url: location.origin,
-  });
-
-  $("nostrconnect-qr").innerHTML = renderSVG(uri, { border: 1 });
-  const copy = $("nostrconnect-copy");
-  copy.textContent = "Copy link";
-  copy.onclick = () =>
-    busy(copy, async () => {
-      await navigator.clipboard.writeText(uri);
-      copy.textContent = "Link copied";
+$("nostrconnect-button").addEventListener("click", (event) =>
+  signIn(event.currentTarget, async (signal) => {
+    const clientSecret = generateSecretKey();
+    const secret = bytesToHex(generateSecretKey()).slice(0, 16);
+    const uri = createNostrConnectURI({
+      clientPubkey: getPublicKey(clientSecret),
+      relays: NOSTR_CONNECT_RELAYS,
+      secret,
+      perms: ["sign_event:27235"],
+      name: `${relayInfo.name || "Relay"} admin`,
+      url: location.origin,
     });
-  $("nostrconnect-button").hidden = true;
-  $("nostrconnect").hidden = false;
-  setSigninStatus("Waiting for your signer app to connect");
 
-  const abort = new AbortController();
-  pendingConnect = abort;
+    $("nostrconnect-qr").innerHTML = renderSVG(uri, { border: 1 });
+    const copy = $("nostrconnect-copy");
+    copy.textContent = "Copy link";
+    copy.onclick = () =>
+      busy(copy, async () => {
+        await navigator.clipboard.writeText(uri);
+        copy.textContent = "Link copied";
+      });
+    $("nostrconnect-button").hidden = true;
+    $("nostrconnect").hidden = false;
+    setSigninStatus("Waiting for your signer app to connect");
 
-  try {
-    const bunker = await BunkerSigner.fromURI(clientSecret, uri, { onauth: onSignerAuth }, abort.signal);
-    if (abort.signal.aborted) return;
+    try {
+      const bunker = await BunkerSigner.fromURI(clientSecret, uri, BUNKER_OPTIONS, signal);
+      closeOnAbort(bunker, signal);
 
-    const pubkey = await withTimeout(bunker.getPublicKey(), SIGNER_TIMEOUT_MS, "The signer app did not send its pubkey.");
-    const saved = { method: "nip46", clientSecret: bytesToHex(clientSecret), bunker: { pubkey: bunker.bp.pubkey, relays: bunker.bp.relays, secret: null } };
-
-    cancelNostrConnect();
-    await completeSignin(bunkerSession(bunker, pubkey, saved));
-  } catch (error) {
-    if (abort.signal.aborted) return;
-    cancelNostrConnect();
-    setSigninStatus(error.message || String(error), true);
-  }
-});
-
-$("nostrconnect-cancel").addEventListener("click", () => {
-  cancelNostrConnect();
-  setSigninStatus("");
-});
+      const pubkey = await bunker.getPublicKey();
+      const saved = { method: "nip46", clientSecret: bytesToHex(clientSecret), bunker: { pubkey: bunker.bp.pubkey, relays: bunker.bp.relays, secret: null } };
+      return bunkerSession(bunker, pubkey, saved);
+    } finally {
+      $("nostrconnect").hidden = true;
+      $("nostrconnect-button").hidden = false;
+    }
+  }),
+);
 
 $("signout").addEventListener("click", () => {
+  cancelSigning();
   session?.close();
   session = null;
   forgetReads();
@@ -565,11 +616,17 @@ const loaders = {
   info: loadInfoForm,
 };
 
+// An extension can switch to another key while the page is open
+function showAccount(pubkey) {
+  session.pubkey = pubkey;
+  $("account-npub").textContent = shorten(npub(pubkey));
+  $("account-npub").title = npub(pubkey);
+}
+
 function showConsole() {
   $("signin").hidden = true;
   $("console").hidden = false;
-  $("account-npub").textContent = shorten(npub(session.pubkey));
-  $("account-npub").title = npub(session.pubkey);
+  showAccount(session.pubkey);
 
   const initial = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
   showTab(initial);
@@ -589,7 +646,14 @@ function showTab(name) {
 
   if (!(Date.now() - loaded.get(name) < TAB_STALE_MS)) {
     loaded.set(name, Date.now());
-    busy(null, loaders[name]);
+    busy(null, async () => {
+      try {
+        await loaders[name]();
+      } catch (error) {
+        loaded.delete(name);
+        throw error;
+      }
+    });
   }
 }
 

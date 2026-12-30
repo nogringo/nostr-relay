@@ -123,7 +123,8 @@ async function authorizationTests() {
     [{ u: "wss://other.test" }, "a u tag naming another relay"],
     [{ method: "GET" }, "a method tag other than POST"],
     [{ payload: sha256("something else") }, "a payload tag that is not the body hash"],
-    [{ created_at: now() - 120 }, "a stale created_at"],
+    [{ created_at: now() - 660 }, "a stale created_at"],
+    [{ created_at: now() + 120 }, "a created_at in the future"],
     [{ kind: 1 }, "an event that is not kind 27235"],
   ];
 
@@ -139,6 +140,9 @@ async function authorizationTests() {
     const res = await rpc("supportedmethods", [], { body, auth: authorization(admin, body, { u }) });
     expect(res.status === 200, `u tag ${u} must be accepted: ${JSON.stringify(res)}`);
   }
+
+  const slowlyApproved = await rpc("supportedmethods", [], { body, auth: authorization(admin, body, { created_at: now() - 540 }) });
+  expect(slowlyApproved.status === 200, `an authorization approved after 9 minutes must be accepted: ${JSON.stringify(slowlyApproved)}`);
 
   const unknown = await rpc("nosuchmethod");
   expect(unknown.status === 200 && unknown.error.includes("unsupported method"), "an unknown method must return an error");
