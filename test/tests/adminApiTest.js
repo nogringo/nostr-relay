@@ -150,6 +150,12 @@ async function authorizationTests() {
   const malformed = await rpc(null, null, { body: "[]" });
   expect(malformed.status === 400, "a body that is not an object must get 400");
 
+  const nestedAuth = await rpc("supportedmethods", [], { auth: "Nostr " + Buffer.from("[".repeat(1_400) + "]".repeat(1_400)).toString("base64") });
+  expect(nestedAuth.status === 401, "a deeply nested Authorization must get 401");
+
+  const nestedBody = await rpc(null, null, { body: "[".repeat(30_000) + "]".repeat(30_000) });
+  expect(nestedBody.status === 400, "a deeply nested body must get 400");
+
   const tooLarge = await rpc(null, null, { body: JSON.stringify({ method: "supportedmethods", params: ["x".repeat(70_000)] }) });
   expect(tooLarge.status === 413, "a body over the size limit must get 413");
 

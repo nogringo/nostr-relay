@@ -7,6 +7,7 @@
 
 #include "filters.h"
 #include "HttpClient.h"
+#include "jsonParseUtils.h"
 
 
 inline bool pushEnabled() {
@@ -71,7 +72,7 @@ struct PushSubscription : NonCopyable {
                 callback = val;
             } else if (name == "filter" || name == "ignore") {
                 try {
-                    (name == "filter" ? filters : ignore).addFilter(tao::json::from_string(val));
+                    (name == "filter" ? filters : ignore).addFilter(parseUntrustedJson(val));
                 } catch (std::exception &e) {
                     throw herr("bad ", name, " tag: ", e.what());
                 }

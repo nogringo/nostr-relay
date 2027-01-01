@@ -195,6 +195,7 @@ async function mainSuite(callbacks) {
     await expectRejected(observer, subscription(alice, { d: "x", callback: `${cb}/ok/x` }), "invalid: push subscription has no filter", "a subscription without filter");
     await expectRejected(observer, subscription(alice, { d: "x", callback: `${cb}/ok/x`, filters: ["{not json"] }), "invalid: bad filter tag", "a subscription with a malformed filter");
     await expectRejected(observer, subscription(alice, { d: "x", callback: `${cb}/ok/x`, filters: [{ search: "nostr" }] }), "invalid: bad filter tag", "a subscription with an unsupported filter");
+    await expectRejected(observer, subscription(alice, { d: "x", callback: `${cb}/ok/x`, filters: ["[".repeat(30_000) + "]".repeat(30_000)] }), "invalid: bad filter tag", "a subscription with a deeply nested filter");
     pass("subscriptions the relay can't fulfill are rejected");
 
     await expectRejected(observer, subscription(alice, { d: "x", callback: `${cb}/deaf/x`, filters: [filter] }), "invalid: callback verification failed: the response is not the challenge", "a callback that doesn't echo the challenge");

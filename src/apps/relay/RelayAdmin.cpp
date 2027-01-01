@@ -94,7 +94,7 @@ static std::string verifyAuthorization(secp256k1_context *secpCtx, std::string_v
     tao::json::value eventJson;
 
     try {
-        eventJson = tao::json::from_string(base64Decode(token));
+        eventJson = parseUntrustedJson(base64Decode(token));
     } catch (std::exception &e) {
         throw herr("Authorization is not a base64 encoded event");
     }
@@ -173,7 +173,7 @@ std::string RelayServer::adminRpc(secp256k1_context *secpCtx, Decompressor &deco
     tao::json::value params = tao::json::empty_array;
 
     try {
-        auto req = tao::json::from_string(rpc.body);
+        auto req = parseUntrustedJson(rpc.body);
         if (!req.is_object()) throw herr("request is not an object");
 
         auto *methodJson = req.find("method");
@@ -484,7 +484,7 @@ std::string RelayServer::adminImport(secp256k1_context *secpCtx, const MsgAdmin:
             tao::json::value json;
 
             try {
-                json = tao::json::from_string(line);
+                json = parseUntrustedJson(line);
             } catch (std::exception &) {
                 throw herr("not JSON");
             }
